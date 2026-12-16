@@ -25,6 +25,8 @@ node_modules/
 *.png
 !/docs/growth-progress.png
 !/docs/growth-filled.png
+!/docs/growth-progress-en.png
+!/docs/growth-filled-en.png
 *.jpg
 *.jpeg
 *.webp

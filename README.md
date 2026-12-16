@@ -4,12 +4,13 @@
 
 A local-first practice journal for a **480 × 320 Raspberry Pi touchscreen**.
 Track today's activities, technical interview preparation, and bass performance.
-Tap a progress bar for details, or switch between two six-axis charts. The
-interface is in Simplified Chinese. Both screenshots use disposable test data.
+Tap a progress bar for details, or switch between two six-axis charts.
+These previews use English labels and simulated data.
+The [device interface](README.zh-CN.md) is in Simplified Chinese.
 
 | Daily view | Personal goals |
 | :---: | :---: |
-| ![Three interactive progress bars](docs/growth-progress.png) | ![Radar with six measurable goals](docs/growth-filled.png) |
+| ![Daily progress, interview preparation and bass practice](docs/growth-progress-en.png) | ![Six personal goals on a radar chart with a progress table](docs/growth-filled-en.png) |
 
 ## Try it locally
 
