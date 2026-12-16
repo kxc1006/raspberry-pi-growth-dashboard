@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+.env*
+*.sqlite*
+*.db*
+*.log
+*.pem
+*.key
+id_ed25519*
+/events/
+/local/
+/private/
+/data/
+/captures/
+.DS_Store

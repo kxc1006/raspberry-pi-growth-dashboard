@@ -1,0 +1,26 @@
+[Unit]
+Description=Personal growth touchscreen and event journal
+After=local-fs.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=growth-dashboard
+StateDirectoryMode=0700
+WorkingDirectory=/opt/growth-dashboard
+ExecStart=/usr/bin/python3 -B /opt/growth-dashboard/server.py --data /var/lib/growth-dashboard --lan
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

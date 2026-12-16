@@ -1,0 +1,32 @@
+[Unit]
+Description=Read-only personal growth project inbox
+After=network-online.target growth-dashboard.service
+Wants=network-online.target growth-dashboard.service
+
+[Service]
+User=growth-reader
+Group=growth-reader
+DynamicUser=yes
+StateDirectory=growth-inbox
+StateDirectoryMode=0700
+LoadCredential=reader:/etc/growth-inbox/id_ed25519
+EnvironmentFile=/etc/growth-inbox/settings
+Environment=GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1
+WorkingDirectory=/opt/growth-dashboard
+ExecStart=/usr/bin/python3 -B inbox.py --repo ${REPOSITORY} --store ${STORE}
+Restart=always
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=160M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

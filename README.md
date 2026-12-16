@@ -1,0 +1,114 @@
+# Raspberry Pi Growth Dashboard
+
+**English** | [简体中文](README.zh-CN.md)
+
+A local-first practice journal for a **480 × 320 Raspberry Pi touchscreen**.
+Track today's activities, technical interview preparation, and bass performance.
+Tap a progress bar for details, or switch between two six-axis charts. The
+interface is in Simplified Chinese. Both screenshots use disposable test data.
+
+| Daily view | Personal goals |
+| :---: | :---: |
+| ![Three interactive progress bars](docs/growth-progress.png) | ![Radar with six measurable goals](docs/growth-filled.png) |
+
+## Try it locally
+
+Use Python 3.11+ with the IANA time zone database. On machines without that
+database, install `tzdata` in your Python environment. No account is required.
+
+```sh
+python server.py --demo
+```
+
+Open [the demo](http://127.0.0.1:8789). Its in-memory journal disappears
+when the process stops. Run `python server.py` without the flag for a separate,
+initially empty journal at [localhost:8787](http://127.0.0.1:8787). Personal
+data defaults to `~/.local/share/growth-dashboard`. Do not use a shared browser
+profile: the latest state and offline queue are stored locally.
+
+## What the scores mean
+
+- **Daily activity:** 25 minutes of coding practice, 10 minutes of bass, and
+  going outside are worth one third each. Extra minutes are recorded.
+  Dates roll over at midnight in Shanghai. There is no streak penalty.
+- **Interview readiness:** one verified, independent solution contributes
+  `45 × 0.7 / 250 = 0.1260` percentage points. Repeating it does not stack.
+  A verified retest on a later date brings it to `0.1800`. The rest comes
+  from preparation, mock interviews and concept checklists. This measures
+  activity against a target, not hiring odds.
+- **Bass:** course units (25%), a confirmed repertoire (35%) and five
+  performance skills (40%). Adding a song as a goal does not mark it played.
+  Practice time alone does not increase a proficiency level.
+- **Radar:** mastery averages the best stages of distinct attempted problems.
+  Coverage uses the whole topic bank. An unmeasured axis is not a zero.
+  Personal goals also include exercise, Japanese and active days.
+
+The six arrays in [bank.json](bank.json) contain **21 sample titles**. The
+250-problem target is independent of this sample. Substitute your own titles
+before first use; stable IDs depend on normalized titles. Use the settings
+screen for weights and targets. Changes retain previous versions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  K[Chromium kiosk] --> H[Python HTTP service]
+  P[Paired phone] -->|LAN HTTPS| H
+  C[Desktop CLI] -->|SSH| H
+  G[Optional private Git inbox] -->|Read-only pull| I[Event validator]
+  I --> H
+  H --> D[(SQLite event journal)]
+  D --> L[Replay and scoring]
+  L --> H
+```
+
+[server.py](server.py) checks event IDs, practice IDs and revisions before
+committing. [model.py](model.py) replays events, corrections and undo records.
+[The browser](static/app.js) polls every five seconds and retries queued writes
+after reconnecting. A receipt from the server, not a Git commit, confirms a write.
+
+## Raspberry Pi setup
+
+Start with a working touchscreen, Wi-Fi on `wlan0`, and a graphical session
+that supports XDG autostart. The installer expects systemd, Python 3.11+,
+OpenSSL, curl, iproute2, Chromium at `/usr/bin/chromium`, xset and CJK fonts.
+The service uses the loopback interface and enables a paired HTTPS endpoint on
+a private Wi-Fi address. Use a trusted network only. Do not forward these ports.
+
+```sh
+sudo bash deploy/install.sh
+# As the desktop user, for automatic launch on the next graphical login:
+install -Dm644 deploy/growth.desktop ~/.config/autostart/growth.desktop
+```
+
+Use `bash deploy/kiosk.sh` to launch now from a graphical session. Only the
+kiosk URL hides the pointer. The service stores its journal and self-signed TLS
+key under `/var/lib/growth-dashboard`. Check the certificate fingerprint on
+the Pi before entering a one-time pairing code. A paired device has read/write
+access to the entire journal. Pairing codes expire after 180 seconds, and
+sessions after 30 days.
+
+## Optional clients
+
+- With existing trusted SSH access, run `python client.py --host USER@HOST status`.
+  The CLI supports `practice`, `send`, `pending` and `flush`. Retry with the original
+  practice ID. Use `resolve` only after checking for duplicates.
+- [inbox.py](inbox.py) reads small, structured JSON events from a **separate
+  private** repository called `growth-inbox`. The public source repo is not an
+  event destination. See [the inbox guide](docs/inbox.md). No chat service,
+  credentials, or third-party permissions are bundled.
+
+## Verification
+
+```sh
+python -m unittest -v
+# Optional UI checks with Node.js and Playwright:
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+PYTHON=python node test_ui.cjs
+```
+
+The tests use isolated stores. Browser tests cover touch navigation, portrait
+layout, cursor visibility, offline replay, correction, undo and target selection.
+They do not replace a physical touchscreen test. Set `CAPTURES` to an output
+directory to collect test screenshots. [Icon notices](static/LICENSE-lucide.txt).

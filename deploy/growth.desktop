@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Growth Dashboard
+Exec=/opt/growth-dashboard/kiosk.sh
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-LXDE-Autostart-enabled=true
