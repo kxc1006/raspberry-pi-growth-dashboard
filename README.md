@@ -43,10 +43,32 @@ profile: the latest state and offline queue are stored locally.
   Coverage uses the whole topic bank. An unmeasured axis is not a zero.
   Personal goals also include exercise, Japanese and active days.
 
-The six arrays in [bank.json](bank.json) contain **21 sample titles**. The
-250-problem target is independent of this sample. Substitute your own titles
-before first use; stable IDs depend on normalized titles. Use the settings
-screen for weights and targets. Changes retain previous versions.
+The 250-problem target is independent of the **21 sample titles** in
+[bank.json](bank.json). Use the settings screen for weights and targets.
+Changes retain previous versions.
+
+## Keep personal data local
+
+Leave the tracked sample bank unchanged. To use a personal bank, copy its
+six-array format to `bank.private.json` beside `journal.sqlite3`, outside
+the checkout. For a local setup:
+
+```sh
+install -d -m 700 ~/.local/share/growth-dashboard
+bank=~/.local/share/growth-dashboard/bank.private.json
+if [ ! -e "$bank" ]; then install -m 600 bank.json "$bank"; fi
+```
+
+Edit only the private copy before first use. With `--data`, use the specified
+directory instead. For the Pi service the directory is
+`/var/lib/growth-dashboard`; keep the file readable only by the service user.
+Restart after changes. Stable IDs depend on normalized titles, so keep the
+original bank with any journal backups. Demo mode and automated tests use
+the bundled samples, never the personal file.
+
+Do not commit exports, screenshots of live data, keys, or practice logs.
+The ignore rules are a fallback, not access control. Review the staged diff
+before sharing. The optional reader resolves question IDs on the Pi.
 
 ## Architecture
 

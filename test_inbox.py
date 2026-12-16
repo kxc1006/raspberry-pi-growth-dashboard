@@ -57,6 +57,15 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(self.store.read()["day"]["study"], 25)
         self.assertEqual(self.pull(first,second,self.algo)["added"], 0)
 
+    def test_resolve_only_ids_from_active_bank(self):
+        key = key_for("Local title")
+        self.store.candidates = {key: ("Local title", 1)}
+        self.assertEqual(self.pull(self.algo)["pending"], 1)
+        record = dict(self.algo, id="localtest01", question_id=key)
+        self.assertEqual(self.pull(record)["added"], 1)
+        self.assertEqual(self.store.read()["questions"][key]["stage"], 3)
+        self.assertEqual(self.pull(record)["added"], 0)
+
     def test_lost_ack_and_retry(self):
         def drop(route, body=None):
             data = self.call(route, body)

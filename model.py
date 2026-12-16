@@ -29,7 +29,6 @@ DEFAULT = dict(LEGACY, mix=[25, 35, 40], courses=["C001"], tracks=[], fitness=Fa
 SPORTS = {"walk": "步行", "run": "跑步", "ride": "骑行", "swim": "游泳",
           "strength": "力量训练", "other": "其他运动"}
 UNITS = {"km": "公里", "min": "分钟", "steps": "步", "reps": "次", "m": "米"}
-BANK = json.loads(Path(__file__).with_name("bank.json").read_text(encoding="utf-8"))
 
 
 class Conflict(ValueError):
@@ -83,15 +82,27 @@ def key_for(name):
     return "q-" + hashlib.sha256(key.encode()).hexdigest()[:20]
 
 
-CANDIDATES = {key_for(n): (n, i) for i, group in enumerate(BANK) for n in group}
+def load_bank(path):
+    groups = json.loads(path.read_text(encoding="utf-8"))
+    require(type(groups) is list and len(groups) == len(TOPICS), "题库须包含六个主题")
+    candidates = {}
+    for index, group in enumerate(groups):
+        require(type(group) is list, "主题须为题名列表")
+        for name in group:
+            title = string(name)
+            key = key_for(title)
+            require(key not in candidates, "题库中有重复题名或别名")
+            candidates[key] = (title, index)
+    return candidates
+
+
+CANDIDATES = load_bank(Path(__file__).with_name("bank.json"))
 HINTS = [r"数组|二分|排序|binary search|sort|array", r"链表|队列|栈|linked list|queue|stack",
          r"树|堆|图|拓扑|tree|graph|heap|bfs|top k", r"哈希|滑窗|字符串|string|hash",
          r"回溯|递归|子集|排列|subsets|permutations|backtrack", r"动态规划|背包|\bdp\b"]
 
 
 def classify(name):
-    if key_for(name) in CANDIDATES:
-        return CANDIDATES[key_for(name)][1]
     return next((i for i, pattern in enumerate(HINTS) if re.search(pattern, name, re.I)), -1)
 
 
@@ -203,7 +214,7 @@ def active_events(events):
 
 
 class Ledger:
-    def __init__(self, events):
+    def __init__(self, events, candidates=CANDIDATES):
         self.config = DEFAULT.copy()
         self.versions = [{"id": "v1", "config": LEGACY}, {"id": "v2", "config": self.config}]
         self.days = {}
@@ -216,7 +227,7 @@ class Ledger:
                                        done=0, total=None)}
         self.sports = []
         self.exams = []
-        self.questions = {k: make_question(n, i, True) for k, (n, i) in CANDIDATES.items()}
+        self.questions = {k: make_question(n, i, True) for k, (n, i) in candidates.items()}
         self.aliases = {}
         self.practices = []
         self.events, self.disabled = active_events(events)

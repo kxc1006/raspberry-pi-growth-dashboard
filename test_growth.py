@@ -262,6 +262,26 @@ class Growth(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.add(dict(attempt(),chat="private"))
 
+    def test_bank_is_scoped_to_personal_data_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.sqlite3"
+            bank = path.with_name("bank.private.json")
+            bank.write_text(json.dumps([[], [], ["Local title"], [], [], []]), encoding="utf-8")
+            live, demo = Store(path), Store(path, demo=True)
+            try:
+                key = key_for("Local title")
+                self.assertEqual(set(live.read()["questions"]), {key})
+                self.assertEqual(live.read()["questions"][key]["topic"], 2)
+                self.assertNotIn(key, demo.read()["questions"])
+                self.assertEqual(set(demo.read()["questions"]), set(CANDIDATES))
+                self.assertEqual(set(self.state()["questions"]), set(CANDIDATES))
+            finally:
+                live.db.close()
+                demo.db.close()
+            bank.write_text(json.dumps([["One"], ["one"], [], [], [], []]), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                Store(path)
+
     def test_persistence_and_demo(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"db"

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 
-from model import CANDIDATES, CHECKS, SPORTS, UNITS, TZ, day_key, integer, numeric, require, today
+from model import CHECKS, SPORTS, UNITS, TZ, day_key, integer, numeric, require, today
 
 LANES = {"algo", "interview", "mock", "hub", "bass", "life", "n2", "reading"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}")
@@ -49,13 +49,13 @@ def decode(name, raw):
     if kind == "practice":
         require(set(data) <= common | {"question_id", "minutes", "stage", "verified", "mistake"})
         qid = data["question_id"]
-        require(qid in CANDIDATES)
+        require(isinstance(qid, str) and re.fullmatch(r"q-[0-9a-f]{20}", qid))
         stage = integer(data["stage"], 1, 4)
         verified, mistake = data.get("verified", False), data.get("mistake", False)
         require(type(verified) is bool and type(mistake) is bool)
         require(verified == (stage >= 3))
         e.update(question_id=qid, stage=stage, minutes=integer(data["minutes"]),
-                 data=dict(name=CANDIDATES[qid][0], verified=verified, mistake=mistake))
+                 data=dict(verified=verified, mistake=mistake))
     elif kind == "check":
         require(set(data) <= common | {"module", "item", "verified"} and not repeat)
         i = integer(data["module"], 1, 5)
@@ -121,6 +121,12 @@ def local(route, body=None, port=8787):
 def submit(e, repeat, store, call=local):
     state = call("state")
     require(not state["demo"] and state["store"] == store)
+    # Resolve IDs against the active journal, never a second copy of the private bank.
+    if e["kind"] == "practice":
+        question = state["questions"].get(e["question_id"])
+        if not question or not question["candidate"]:
+            raise Pending("请核对题库编号")
+        e = dict(e, data=dict(e["data"], name=question["name"]))
     history = state["history"]
     existing = any(h["id"] == e["id"] or h["practice_id"] == e["practice_id"] for h in history)
     confirmed = False

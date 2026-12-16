@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from model import Conflict, Ledger, TZ, envelope, fields, key_for, require, today
+from model import CANDIDATES, Conflict, Ledger, TZ, envelope, fields, key_for, load_bank, require, today
 
 STATIC = Path(__file__).parent / "static"
 MAX_BYTES = 512 * 1024
@@ -49,6 +49,11 @@ def delta(before, after, day):
 
 class Store:
     def __init__(self, filename, demo=False):
+        self.candidates = CANDIDATES
+        if not demo and str(filename) != ":memory:":
+            private_bank = Path(filename).with_name("bank.private.json")
+            if private_bank.exists():
+                self.candidates = load_bank(private_bank)
         self.db = sqlite3.connect(":memory:" if demo else filename, check_same_thread=False)
         self.lock = threading.RLock()
         self.demo = demo
@@ -108,7 +113,7 @@ class Store:
                 return self.cache
             rows = self.db.execute("SELECT payload,received FROM events ORDER BY seq").fetchall()
             events = [json.loads(r[0]) for r in rows]
-            ledger = Ledger(events)
+            ledger = Ledger(events, self.candidates)
             effective = {e["id"]:e for e in ledger.events if e["kind"] == "practice"}
             history = [{**effective.get(e["id"],e), "received": r[1], "disabled": e["id"] in ledger.disabled}
                        for e, r in zip(events, rows)]
