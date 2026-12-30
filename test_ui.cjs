@@ -4,6 +4,58 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const path = require("node:path");
 
+async function testSharedQueue(context,page,url){
+  await page.goto(url);
+  await page.waitForFunction(()=>data&&!locked&&!!document.querySelector(".bar"));
+  const before=await page.evaluate(()=>({revision:data.revision,study:data.day.study}));
+  // Simulate a pending write left by the previous localStorage-only version.
+  await page.evaluate(()=>{
+    const event=eventFor("minutes",{activity:"study",mode:"add"},{minutes:2});
+    localStorage.setItem(pendingKey(),JSON.stringify([{event,base:data.revision}]));
+  });
+  await context.setOffline(true);
+  const reopen=async()=>{
+    const tab=await context.newPage();
+    await tab.goto(url);
+    await tab.waitForFunction(()=>offline&&queue.length>0&&!locked);
+    return tab;
+  };
+  await page.close();
+  const [a,b]=await Promise.all([reopen(),reopen()]);
+  const add=(tab,minutes)=>tab.evaluate(n=>push(eventFor("minutes",
+      {activity:"study",mode:"add"},{minutes:n})),minutes);
+  await Promise.all([add(a,3),add(b,5)]);
+  await Promise.all([a.close(),b.close()]);
+  const [first,second]=await Promise.all([reopen(),reopen()]);
+  for(const tab of [first,second]){
+    assert.deepEqual(await tab.evaluate(()=>queue.map(e=>e.event.minutes).sort()),[2,3,5]);
+  }
+  await context.setOffline(false);
+  await Promise.all([first,second].map(tab=>tab.waitForFunction(
+    rev=>!offline&&!locked&&!queue.length&&data.revision===rev,before.revision+3,{timeout:20000})));
+  assert.equal(await first.evaluate(()=>data.day.study),before.study+10);
+  await second.close();
+  await first.evaluate(async()=>{
+    for(let n=0;n<32;n++){
+      const event=eventFor("minutes",{activity:"bass",mode:"add"},{minutes:1});
+      await api("events",{event,store:data.store});
+    }
+    await poll(true);
+  });
+  await first.waitForFunction(r=>data.revision===r&&!locked,before.revision+35);
+  assert.equal(await first.evaluate(()=>data.history.length),30);
+  const tap=key=>first.locator('[data-action="'+key+'"]').first().tap();
+  await tap("day");
+  await tap("history");
+  await tap("older");
+  await first.waitForFunction(()=>older.length>0);
+  if(await first.locator('[data-action="older"]').count())await tap("older");
+  await first.locator('button[data-action^="correct:"]').first().tap();
+  await first.locator("#fixMinutes").waitFor();
+  assert.equal(await first.evaluate(()=>findEvent(current().slice(8)).kind),"practice");
+  console.log("Passed: legacy migration, two offline tabs, restart, concurrent reconnect, paged history");
+}
+
 async function test() {
   const child = spawn(process.env.PYTHON || "python3", ["-u", "-c",
     'from server import Store,listener; s=listener(Store(":memory:")); print(s.server_port); s.serve_forever()'
@@ -220,6 +272,7 @@ async function test() {
     assert.equal(await page.inputValue("#title"),"Demo 32");
     assert.equal(await page.isChecked("#done"),false);
     assert.deepEqual(errors,[]);
+    await testSharedQueue(context,page,url);
     console.log("Passed: kiosk cursor, desktop cursor, home, radar, prefill, touch, scores, offline reload, retry, portrait, goals, undo");
   } finally {
     if(browser)await browser.close();

@@ -1,4 +1,5 @@
 """Deterministic projection of the private growth event log."""
+import copy
 import hashlib
 import json
 import math
@@ -238,26 +239,56 @@ class Ledger:
         # Resolve mappings before scoring, including attempts made prior to a merge.
         self.daily_ids = {}
         self.daily_pass = {}
-        previous = {}
         for e, key in sorted(self.practices, key=lambda pair: pair[0]["date"]):
-            key = self.resolve(key)
-            q = self.questions[key]
-            stage, when = e["stage"], e["date"]
-            if stage == 3:
-                q["first"] = min(q["first"] or when, when)
-            if stage == 4:
-                require(q["first"] and when > q["first"], "复测须晚于首次独立通过日，请先核对相关记录")
-            q["stage"] = max(stage, q["stage"])
-            q["attempts"] += 1
-            if stage >= 3:
-                if stage >= q["pending"]:
-                    q["pending"] = 0
-                self.daily_pass.setdefault(when, set()).add(key)
-            self.daily_ids.setdefault(when, set()).add(key)
-            if when >= previous.get(key, ""):
-                previous[key] = when
-                q["review"] = stage < 3 or e["data"].get("mistake", False)
-                q["last"] = when
+            self.record_practice(e, key)
+
+    def record_practice(self, e, key):
+        key = self.resolve(key)
+        q = self.questions[key]
+        stage, when = e["stage"], e["date"]
+        if stage == 3:
+            q["first"] = min(q["first"] or when, when)
+        if stage == 4:
+            require(q["first"] and when > q["first"], "复测须晚于首次独立通过日，请先核对相关记录")
+        q["stage"] = max(stage, q["stage"])
+        q["attempts"] += 1
+        if stage >= 3:
+            if stage >= q["pending"]:
+                q["pending"] = 0
+            self.daily_pass.setdefault(when, set()).add(key)
+        self.daily_ids.setdefault(when, set()).add(key)
+        if when >= (q["last"] or ""):
+            q["review"] = stage < 3 or e["data"].get("mistake", False)
+            q["last"] = when
+
+    def append_view(self, e):
+        """Copy only affected projection fields. Return None for journal-wide edits."""
+        kind, when = e["kind"], e["date"]
+        if kind not in ("minutes", "outside", "practice", "bass", "check"):
+            return None
+        new = copy.copy(self)
+        new.can_migrate = False
+        if kind in ("minutes", "outside", "practice"):
+            new.days = self.days.copy()
+            new.days[when] = self.days.get(when, blank_day()).copy()
+        if kind == "practice":
+            new.questions = {k: q.copy() for k, q in self.questions.items()}
+            new.aliases = self.aliases.copy()
+            new.daily_ids = self.daily_ids.copy()
+            new.daily_pass = self.daily_pass.copy()
+            for table in (new.daily_ids, new.daily_pass):
+                if when in table:
+                    table[when] = table[when].copy()
+            new.practices = []
+        elif kind == "bass":
+            new.levels = self.levels.copy()
+            new.evidence = self.evidence.copy()
+        elif kind == "check":
+            new.checks = [row.copy() for row in self.checks]
+        new.apply(e)
+        if kind == "practice":
+            new.record_practice(*new.practices[0])
+        return new
 
     def resolve(self, key):
         while key in self.aliases:

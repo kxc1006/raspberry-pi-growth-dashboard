@@ -100,9 +100,28 @@ revision (2). The outing stays on the record and the total is still 12 minutes.
 Reusing the same ID for 20 minutes instead raises a conflict.
 
 [The regression tests](test_growth.py) cover that restart and five simultaneous
-submissions of the same event. The trade-off is replay cost: the server caches
-the current view but rebuilds it from the full journal after a write or date
-change. This keeps undo straightforward at the scale of a personal log.
+submissions of the same event. Two tabs can also log offline at once: IndexedDB
+transactions update a shared outbox per journal. Web Locks serialize delivery
+where available. A receipt can only remove its matching queue head. The client
+imports the old localStorage queue before retiring it. Reload all open tabs
+after updating; do not clear site data while writes are pending.
+
+### Keeping a long journal responsive
+
+Routine entries such as minutes, practice and checklist items update a cached
+projection. Undo, corrections, merges and configuration changes still replay
+the full journal. The kiosk requests a summary with the latest 30 events;
+earlier pages are tied to a revision so edits cannot silently shift a page.
+The original full-state API remains available for sync clients. The service
+still keeps history in memory and copies the list of row references on append.
+
+Run [`python benchmark.py`](benchmark.py) to compare forced replay with the
+incremental path using synthetic minute entries. It checks the result against
+a cold replay. On one Raspberry Pi 5 with Python 3.13.5 and a customized question
+bank, 10,000 entries took **120.73 ms vs 0.75 ms** per additional write (median
+of seven, in-memory SQLite). Full state and summary measured 2,712,899 and
+83,071 bytes of compact JSON. These numbers exclude storage and network latency
+and vary with hardware, the question bank and event mix.
 
 ## Raspberry Pi setup
 
@@ -145,7 +164,10 @@ npx playwright install chromium
 PYTHON=python node test_ui.cjs
 ```
 
-The tests use isolated stores. Browser tests cover touch navigation, portrait
+[CI checks](https://github.com/kxc1006/raspberry-pi-growth-dashboard/actions/workflows/checks.yml)
+use isolated stores. Browser tests cover touch navigation, portrait
 layout, cursor visibility, offline replay, correction, undo and target selection.
+They also exercise two offline tabs, a page restart, concurrent reconnect,
+migration from localStorage and access to older history.
 They do not replace a physical touchscreen test. Set `CAPTURES` to an output
 directory to collect test screenshots. [Icon notices](static/LICENSE-lucide.txt).

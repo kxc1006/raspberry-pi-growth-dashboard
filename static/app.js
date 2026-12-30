@@ -275,7 +275,7 @@ function config() {
 function versions() {
   return header("配置历史")+data.versions.map((v,i)=>{
     const c=v.config;
-    return `<details><summary>v${i+1} · ${data.history.find(h=>h.id===v.id)?.date||"初始"}</summary>
+    return `<details><summary>v${i+1} · ${data.versionDates?.[v.id]||data.history.find(h=>h.id===v.id)?.date||"初始"}</summary>
       ${Object.entries(cfgLabels).filter(([k])=>c[k]).map(([k,[name]])=>"<p>"+name+" · "+c[k].join(" / ")+"</p>").join("")}
       ${c.courses?"<p>教材 "+esc(c.courses.join("、"))+" · 曲库 "+esc(c.tracks.join("、")||"待确认")+"</p>":""}
       <p>刷题、独立、表达、行动 · ${[c.questions,c.independent,c.expression,c.actions].join(" / ")}</p>
@@ -304,8 +304,35 @@ function describe(e) {
     case "undo":return "撤销记录 · "+d.target.slice(0,8);
   }
 }
+let older=[],cursor=0,historyKey="",loadingHistory=false;
+function resetHistory(key=""){
+  older=[];
+  historyKey=key;
+  cursor=data.before||0;
+}
+function findEvent(id){
+  return data.history.find(e=>e.id===id)||older.find(e=>e.id===id);
+}
+async function moreHistory(){
+  if(!cursor||loadingHistory)return;
+  const stamp=data.revision, key=historyKey, before=cursor;
+  loadingHistory=true;
+  try{
+    const params=new URLSearchParams({revision:stamp,before,question:key});
+    const page=await api("history?"+params);
+    if(!data||page.store!==data.store||page.revision!==data.revision||
+       historyKey!==key||cursor!==before||current().split(":")[0]!=="history")return;
+    older=page.history.concat(older);
+    cursor=page.before;
+    render(true);
+  }catch(e){
+    if(e.status===401)return pairScreen();
+    if(e.status===409){notice("历史已更新，请重新查看");await poll(true);}
+    else notice("暂时无法读取更早记录，请重试");
+  }finally{loadingHistory=false;}
+}
 function correction(id) {
-  const e=data.history.find(x=>x.id===id);
+  const e=findEvent(id);
   if(!e)return header("记录不可用");
   return header("更正表现与用时")+`<form id="correct"><h3>${esc(e.data.name)}</h3>
     ${choose("stageFix","本次表现",stages.slice(1),e.stage,1)}
@@ -316,7 +343,8 @@ function correction(id) {
     ${save("保存更正")}</form>`;
 }
 function history(key) {
-  let events=data.history;
+  if(historyKey!==key)resetHistory(key);
+  let events=older.concat(data.history);
   if(key) events=events.filter(e=>{
     let k=e.question_id;
     while(data.aliases[k]) k=data.aliases[k];
@@ -325,7 +353,8 @@ function history(key) {
   return header("历史与撤销")+(!key?"<details><summary>按日期查看</summary>"+dailyHistory()+"</details>":"")+
     (events.slice().reverse().map(e=>`<div class="history"><div class="row"><span>${esc(describe(e))}</span>
     ${e.disabled?"<small>已撤销</small>":'<div class="inline">'+(e.kind==="practice"?button("correct:"+e.id,"更正"):"")+tool("undo:"+e.id,"Undo2","撤销")+'</div>'}</div>
-    <small>${e.date} · ${esc(e.source)}<br>练习 ID · ${esc(e.practice_id)}</small></div>`).join("")||"<p>暂无历史记录</p>");
+    <small>${e.date} · ${esc(e.source)}<br>练习 ID · ${esc(e.practice_id)}</small></div>`).join("")|| (cursor?"":"<p>暂无历史记录</p>"))+
+    (cursor?button("older","加载更早记录","full"):"");
 }
 function sync() {
   const box=data.inbox, fresh=box?.online && !offline && Date.now()-Date.parse(box.checked)<150000;
@@ -379,11 +408,54 @@ function pairScreen() {
   app.innerHTML='<header><h1>配对成长仪表盘</h1></header><form id="pair">'+input("code","树莓派配对码","",'inputmode="numeric" autocomplete="off" required pattern="[0-9]{8}"')+save("连接设备")+"</form>";
 }
 const pendingKey=()=>ns+"queue";
-function saveQueue() {
-  localStorage.setItem(pendingKey(),JSON.stringify(queue));
+let outbox;
+function openOutbox(){
+  if(!outbox)outbox=new Promise((resolve,reject)=>{
+    const req=indexedDB.open("growth-outbox",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("queues");
+    req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>resolve(req.result);
+  });
+  return outbox;
+}
+
+// All tabs read the latest queue inside the same transaction as the mutation.
+// Never hold an IndexedDB transaction open across a network request.
+async function editQueue(change){
+  const key=pendingKey(),db=await openOutbox();
+  const legacy=localStorage.getItem(key);
+  const imported=JSON.parse(legacy||"[]");
+  const rows=await new Promise((resolve,reject)=>{
+    const tx=db.transaction("queues",change||legacy?"readwrite":"readonly");
+    const store=tx.objectStore("queues"),read=store.get(key);
+    let items;
+    tx.oncomplete=()=>resolve(items);
+    tx.onabort=()=>reject(tx.error||new Error("queue aborted"));
+    read.onsuccess=()=>{
+      items=read.result||[];
+      for(const item of imported){
+        if(!items.some(row=>row.event.id===item.event.id))items.push(item);
+      }
+      if(change)change(items);
+      if(change||legacy)store.put(items,key);
+    };
+  });
+  if(legacy&&localStorage.getItem(key)===legacy)localStorage.removeItem(key);
+  if(key===pendingKey()){
+    queue=rows;
+    failed=queue[0]?.error||"";
+  }
+}
+async function updateHead(head,change){
+  await editQueue(items=>{
+    if(items[0]?.event.id===head.event.id)change(items);
+  });
 }
 function cache(fresh) {
+  if(data&&fresh.store===data.store&&fresh.revision<data.revision)return;
+  const changed=!data||data.store!==fresh.store||data.revision!==fresh.revision;
   data=fresh;
+  if(changed)resetHistory();
   ns="growth.6."+data.store+".";
   lastSync=new Date().toISOString();
   offline=false;
@@ -391,11 +463,10 @@ function cache(fresh) {
     localStorage.setItem("growth.6.cache",JSON.stringify({data,lastSync}));
   } catch {notice("本地缓存空间不足");}
 }
-function loadQueue() {
+async function loadQueue() {
   source=localStorage.getItem(ns+"source")||(data.mobile?"phone-":"pi-")+uuid().slice(0,10);
   localStorage.setItem(ns+"source",source);
-  queue=JSON.parse(localStorage.getItem(pendingKey())||"[]");
-  failed=queue[0]?.error||"";
+  await editQueue();
 }
 function eventFor(kind,details,other={}) {
   return {id:uuid(),date:offline?localDay():formDate,timezone:data.timezone,source,practice_id:uuid(),question_id:"",
@@ -408,31 +479,41 @@ function resultMessage(r) {
   return "当日 · 面试 · 贝斯（百分点）\n"+scores+
     (d.unchanged?"\n复习 "+d.reviews+" 次 · 刷题 "+sign(d.study)+" 分":d.study||d.bass?"\n"+(d.study?"刷题 "+sign(d.study):"贝斯 "+sign(d.bass))+" 分":"");
 }
-async function drain() {
-  let msg="";
-  while(queue.length&&!queue[0].error) {
-    const head=queue[0];
-    try {
-      const r=await api("events",{event:head.event,base:head.base,confirmed:head.confirmed,store:data.store});
-      msg=resultMessage(r);
-      queue.shift();
-      if(queue.length&&queue[0].base===head.base&&!r.duplicate&&r.revision===head.base+1) {
-        for(const next of queue) if(next.base===head.base)next.base=r.revision;
+async function drain(){
+  const send=async()=>{
+    await editQueue();
+    let msg="";
+    while(queue.length&&!failed) {
+      const head=queue[0];
+      let r;
+      try {
+        r=await api("events",{event:head.event,base:head.base,confirmed:head.confirmed,store:data.store});
+      } catch(e) {
+        if(e.status===401){pairScreen();return;}
+        if(!e.status||e.status>=500){offline=true;notice("暂未确认 · 待同步 "+queue.length+" 条");return;}
+        await updateHead(head,items=>{
+          if(items[0].confirmed===head.confirmed&&items[0].base===head.base){
+            items[0].error=e.message;
+            items[0].conflict=e.status===409;
+          }
+        });
+        if(failed)notice("登记失败 · "+failed);
+        break;
       }
-      saveQueue();
-      failed="";
-    } catch(e) {
-      if(e.status===401) {pairScreen();return;}
-      if(!e.status||e.status>=500) {offline=true;notice("暂未确认 · 待同步 "+queue.length+" 条");return;}
-      failed=head.error=e.message;
-      head.conflict=e.status===409;
-      saveQueue();
-      notice("登记失败 · "+failed);
-      break;
+      msg=resultMessage(r);
+      await updateHead(head,items=>{
+        items.shift();
+        if(!r.duplicate&&r.revision===head.base+1){
+          for(const next of items)if(next.base===head.base)next.base=r.revision;
+        }
+      });
     }
-  }
-  cache(await api("state"));
-  if(msg&&!failed) notice(msg);
+    cache(await api("summary"));
+    if(msg&&!failed)notice(msg);
+  };
+  // Serialize delivery when supported. Duplicate sends still use the original IDs.
+  if(navigator.locks)return navigator.locks.request(pendingKey(),send);
+  return send();
 }
 async function push(e) {
   if(!data)return;
@@ -440,8 +521,9 @@ async function push(e) {
   if(failed){go("sync");notice("先核对未提交的记录");return;}
   locked=true;
   try {
-    queue.push({event:e,base:boundRevision});
-    try {saveQueue();} catch {queue.pop();notice("本地队列写入失败");return;}
+    const item={event:e,base:boundRevision};
+    try {await editQueue(items=>items.push(item));}
+    catch {notice("本地队列写入失败，未保存");return;}
     await drain();
     if(!data)return;
     if(failed) { if(current()!=="sync") go("sync"); else render();return; }
@@ -455,11 +537,12 @@ async function poll(force=false) {
   locked=true;
   try {
     const previous=data, oldOffline=offline, queued=queue.length;
-    if(queued&&!queue[0].error) await drain();
+    await editQueue();
+    if(queue.length&&!failed) await drain();
     else {
       const version=await api("version");
       if(version.store!==data.store){notice("设备已变化，请核对后重新加载");return;}
-      if(force||version.revision!==data.revision||version.date!==data.date||version.pairing!==data.pairing||offline)cache(await api("state"));
+      if(force||version.revision!==data.revision||version.date!==data.date||version.pairing!==data.pairing||offline)cache(await api("summary"));
       else {
         lastSync=new Date().toISOString();
         if(version.inbox?.checked!==data.inbox?.checked) {
@@ -483,7 +566,7 @@ async function poll(force=false) {
 }
 async function start() {
   try {
-    cache(await api("state"));
+    cache(await api("summary"));
   }catch(e) {
     if(e.status===401){pairScreen();return;}
     const saved=JSON.parse(localStorage.getItem("growth.6.cache")||"null");
@@ -494,7 +577,9 @@ async function start() {
     offline=true;
     advanceCache();
   }
-  loadQueue();
+  resetHistory();
+  try {await loadQueue();}
+  catch {notice("本地队列读取失败，请检查浏览器存储");}
   stack=["home"];
   render();
   if(offline||queue.length)notice(status());
@@ -507,6 +592,8 @@ app.addEventListener("click",async ev=>{
   const [a,b,c]=action.split(":");
   if(a==="start")return start();
   if(a==="back")return back();
+  if(a==="older")return moreHistory();
+  if(a==="history")resetHistory(action.slice(8));
   if(a==="pin"){go("pin");$("pin").textContent="正在生成配对码…";app.querySelector('[data-action="newpin"]').click();return;}
   if(a==="mode"){dayMode=+b;render();return;}
   if(a==="step"){$(b).value=Math.min(1440,Math.max(0,+$(b).value+Number(c)));return;}
@@ -525,17 +612,20 @@ app.addEventListener("click",async ev=>{
   }
   if(a==="retry")return poll(true);
   if(a==="discard"||a==="confirm"){
-    if(locked)return;
-    if(a==="discard"){
-      if(!confirm("只取消本机排队的这次提交？已确认的记录仍会保留。"))return;
-      queue.shift();
-    } else {
-      if(!confirm("已核对原记录，仍要作为单独事件提交？"))return;
-      queue[0].confirmed=true;
-      delete queue[0].error;
-    }
-    failed=queue[0]?.error||"";
-    saveQueue();
+    if(locked||!queue.length)return;
+    const head=queue[0];
+    if(!confirm(a==="discard"?"只取消本机排队的这次提交？已确认的记录仍会保留。":"已核对原记录，仍要作为单独事件提交？"))return;
+    locked=true;
+    try{
+      await updateHead(head,items=>{
+        if(a==="discard")items.shift();
+        else{
+          items[0].confirmed=true;
+          delete items[0].error;
+        }
+      });
+    }catch{notice("本地队列写入失败");return;}
+    finally{locked=false;}
     return poll(true);
   }
   if(a==="newpin"){
@@ -591,7 +681,8 @@ app.addEventListener("submit",async ev=>{
   if(form==="pair"){
     try{await api("pair",{pin:v("code")});await start();}catch(e){notice(e.message);}
   } else if(form==="correct"){
-    const e=data.history.find(x=>x.id===key), verified=$("fixVerified").checked;
+    const e=findEvent(key), verified=$("fixVerified").checked;
+    if(!e)return notice("记录已更新，请返回历史重新选择");
     if(+v("stageFix")>=3&&!verified)return notice("请确认独立完成条件");
     return push(eventFor("correct",{target:key,verified,mistake:$("fixMistake").checked},
       {stage:+v("stageFix"),minutes:+v("fixMinutes"),date:v("fixDate"),question_id:e.question_id}));

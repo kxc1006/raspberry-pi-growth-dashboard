@@ -15,12 +15,13 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from model import CANDIDATES, Conflict, Ledger, TZ, envelope, fields, key_for, load_bank, require, today
 
 STATIC = Path(__file__).parent / "static"
 MAX_BYTES = 512 * 1024
+PAGE_SIZE = 30
 
 
 def canonical(obj):
@@ -109,7 +110,9 @@ class Store:
     def read(self, when=None):
         with self.lock:
             when = when or today()
-            if self.cache and self.cache["date"] == when:
+            if self.cache:
+                if self.cache["date"] != when:
+                    self.cache = {**self.cache, **self.ledger.view(when)}
                 return self.cache
             rows = self.db.execute("SELECT payload,received FROM events ORDER BY seq").fetchall()
             events = [json.loads(r[0]) for r in rows]
@@ -117,74 +120,123 @@ class Store:
             effective = {e["id"]:e for e in ledger.events if e["kind"] == "practice"}
             history = [{**effective.get(e["id"],e), "received": r[1], "disabled": e["id"] in ledger.disabled}
                        for e, r in zip(events, rows)]
+            self.ledger = ledger
+            self.practice_days = {}
+            self.version_dates = {}
+            for h in history:
+                if h["kind"] == "practice" and not h["disabled"]:
+                    self.practice_days.setdefault(h["date"], []).append(h)
+                if h["kind"] in ("config", "settings", "goal", "tracklist", "snapshot"):
+                    self.version_dates[h["id"]] = h["date"]
             self.cache = {**ledger.view(when), "history": history, "revision": len(events),
                           "demo": self.demo, "store": self.uid, "last": rows[-1][1] if rows else None}
             return self.cache
 
+    def summary(self):
+        with self.lock:
+            state = self.read()
+            return {**state, "history": state["history"][-PAGE_SIZE:],
+                    "before": max(0, state["revision"] - PAGE_SIZE),
+                    "versionDates": self.version_dates}
+
+    def history_page(self, revision, before, question=""):
+        with self.lock:
+            state = self.read()
+            if revision != state["revision"]:
+                raise Conflict("历史已更新，请刷新")
+            require(0 <= before <= revision)
+            rows = []
+            while before and len(rows) < PAGE_SIZE:
+                before -= 1
+                row = state["history"][before]
+                if question and self.ledger.resolve(row["question_id"]) != question:
+                    continue
+                rows.append(row)
+            return dict(history=rows[::-1], before=before, revision=revision, store=self.uid)
+
     def submit(self, event, base=None, confirmed=False, repeat=False):
-        with self.lock, self.db:
-            e = envelope(event)
-            if e["kind"] in ("practice", "assign") and not e["question_id"]:
-                e = dict(e, question_id=key_for(e["data"]["name"]))
-            require(self.demo or e["source"] != "demo", "示例不能写入个人库")
-            require(e["date"] <= today(), "不能提前登记未来的练习")
-            raw = canonical(e)
-            before = self.read()
-            rows = self.db.execute("SELECT payload FROM events WHERE id=? OR practice=?",
-                                   (e["id"], e["practice_id"])).fetchall()
-            if rows:
-                existing = json.loads(rows[0][0])
-                if len(rows) != 1 or identity(existing) != identity(e) or (
-                        existing["id"] == e["id"] and raw != rows[0][0]):
-                    raise Conflict("事件或练习 ID 冲突，请核对原记录")
-                return {"duplicate": True, "revision": before["revision"], "id": existing["id"]}
-            kind, data = e["kind"], e["data"]
-            if kind == "snapshot":
-                if any(h["kind"] == kind and h["data"] == data for h in before["history"]):
-                    return {"duplicate": True, "revision": before["revision"]}
-                require(before["canMigrate"], "快照只可导入空白个人库")
-            if kind == "undo":
-                fields(data, "target")
-                require(any(h["id"] == data["target"] and not h["disabled"] for h in before["history"]),
-                        "找不到可撤销的事件")
-            if repeat or e["source"].startswith("chatgpt-"):
-                if base != before["revision"]:
-                    raise Conflict("登记期间记录已变化，请重试")
-            if kind == "practice" and not (confirmed or repeat):
-                def target(row):
-                    key = row["question_id"] or key_for(row["data"]["name"])
-                    if key not in before["questions"]:
-                        name = row["data"]["name"].strip().casefold()
-                        key = next((k for k,q in before["questions"].items()
-                                    if q["number"] and q["number"].casefold()==name),key)
-                    while key in before["aliases"]:
-                        key = before["aliases"][key]
-                    return key
-                for h in reversed(before["history"]):
-                    if h["disabled"] or h["source"] == e["source"] or h["date"] != e["date"]:
-                        continue
-                    if h["kind"] == kind and target(h) == target(e):
-                        raise Conflict("另一设备今天也登记过这道题，请核对是否是同一次练习")
-            if base is not None and base != before["revision"] and not confirmed:
-                if not (kind == "minutes" and data.get("mode") == "add"):
-                    raise Conflict("其他设备已更新记录，请核对后再提交")
-            self.db.execute("INSERT INTO events(id,practice,payload,received) VALUES(?,?,?,?)",
-                            (e["id"], e["practice_id"], raw, iso()))
-            self.cache = None
+        with self.lock:
+            old = self.cache
             try:
-                after = self.read()
+                with self.db:
+                    return self._submit(event, base, confirmed, repeat)
             except Exception:
-                self.cache = None
+                # A failed commit must never leave an uncommitted view in memory.
+                if self.cache is not old:
+                    self.cache = None
                 raise
-            diff = delta(before, after, e["date"])
+
+    def _submit(self, event, base, confirmed, repeat):
+        e = envelope(event)
+        if e["kind"] in ("practice", "assign") and not e["question_id"]:
+            e = dict(e, question_id=key_for(e["data"]["name"]))
+        require(self.demo or e["source"] != "demo", "示例不能写入个人库")
+        require(e["date"] <= today(), "不能提前登记未来的练习")
+        raw = canonical(e)
+        e = json.loads(raw)
+        before = self.read()
+        rows = self.db.execute("SELECT payload FROM events WHERE id=? OR practice=?",
+                               (e["id"], e["practice_id"])).fetchall()
+        if rows:
+            existing = json.loads(rows[0][0])
+            if len(rows) != 1 or identity(existing) != identity(e) or (
+                    existing["id"] == e["id"] and raw != rows[0][0]):
+                raise Conflict("事件或练习 ID 冲突，请核对原记录")
+            return {"duplicate": True, "revision": before["revision"], "id": existing["id"]}
+        kind, data = e["kind"], e["data"]
+        if kind == "snapshot":
+            if any(h["kind"] == kind and h["data"] == data for h in before["history"]):
+                return {"duplicate": True, "revision": before["revision"]}
+            require(before["canMigrate"], "快照只可导入空白个人库")
+        if kind == "undo":
+            fields(data, "target")
+            require(any(h["id"] == data["target"] and not h["disabled"] for h in before["history"]),
+                    "找不到可撤销的事件")
+        if repeat or e["source"].startswith("chatgpt-"):
+            if base != before["revision"]:
+                raise Conflict("登记期间记录已变化，请重试")
+        if kind == "practice" and not (confirmed or repeat):
+            def target(row):
+                key = row["question_id"] or key_for(row["data"]["name"])
+                if key not in before["questions"]:
+                    name = row["data"]["name"].strip().casefold()
+                    key = next((k for k,q in before["questions"].items()
+                                if q["number"] and q["number"].casefold()==name),key)
+                while key in before["aliases"]:
+                    key = before["aliases"][key]
+                return key
+            for h in reversed(self.practice_days.get(e["date"], ())):
+                if h["disabled"] or h["source"] == e["source"] or h["date"] != e["date"]:
+                    continue
+                if h["kind"] == kind and target(h) == target(e):
+                    raise Conflict("另一设备今天也登记过这道题，请核对是否是同一次练习")
+        if base is not None and base != before["revision"] and not confirmed:
+            if not (kind == "minutes" and data.get("mode") == "add"):
+                raise Conflict("其他设备已更新记录，请核对后再提交")
+        projection = self.ledger.append_view(e)
+        received = iso()
+        self.db.execute("INSERT INTO events(id,practice,payload,received) VALUES(?,?,?,?)",
+                        (e["id"], e["practice_id"], raw, received))
+        if projection is None:
+            self.cache = None
+            after = self.read()
+        else:
+            row = {**e, "received": received, "disabled": False}
+            after = {**before, **projection.view(before["date"]), "last": received,
+                     "history": before["history"] + [row], "revision": before["revision"] + 1}
+            self.cache = after
+            self.ledger = projection
             if kind == "practice":
-                key = e["question_id"] or key_for(data["name"])
-                while key in after["aliases"]:
-                    key = after["aliases"][key]
-                q = after["questions"][key]
-                diff["reviews"] = max(0, q["attempts"] - 1)
-                diff["unchanged"] = q["stage"] == before["questions"].get(key, {}).get("stage")
-            return dict(id=e["id"], revision=after["revision"], delta=diff, duplicate=False)
+                self.practice_days.setdefault(e["date"], []).append(row)
+        diff = delta(before, after, e["date"])
+        if kind == "practice":
+            key = e["question_id"] or key_for(data["name"])
+            while key in after["aliases"]:
+                key = after["aliases"][key]
+            q = after["questions"][key]
+            diff["reviews"] = max(0, q["attempts"] - 1)
+            diff["unchanged"] = q["stage"] == before["questions"].get(key, {}).get("stage")
+        return dict(id=e["id"], revision=after["revision"], delta=diff, duplicate=False)
 
 
 class DashboardHTTP(ThreadingHTTPServer):
@@ -262,8 +314,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(401, dict(error="此设备需要配对"))
         if post and path == "/api/pin" and not server.mobile and server.phone:
             return self.send(200, dict(pin=store.pairing(), **server.phone))
-        if not post and path == "/api/state":
-            state = store.read()
+        if not post and path == "/api/history":
+            query = parse_qs(urlsplit(self.path).query, max_num_fields=3)
+            return self.send(200, store.history_page(int(query["revision"][0]), int(query["before"][0]),
+                                                     query.get("question", [""])[0]))
+        if not post and path in ("/api/state", "/api/summary"):
+            state = store.summary() if path == "/api/summary" else store.read()
             return self.send(200, dict(**state, mobile=server.mobile, pairing=bool(server.phone),
                                        inbox=store.inbox))
         if not post and path == "/api/version":

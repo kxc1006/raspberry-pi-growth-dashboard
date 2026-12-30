@@ -369,6 +369,50 @@ class Growth(unittest.TestCase):
         self.assertEqual(call(phone,"state",None,auth)[1]["topics"][0]["value"],40)
         self.assertEqual(call(phone,"pair",dict(pin=pin))[0],401)
 
+    def test_summary_and_history_pagination(self):
+        first = attempt(minutes=4)
+        self.add(first)
+        for n in range(61):
+            self.add(event("minutes", dict(activity="study", mode="add"), minutes=n))
+        summary = self.store.summary()
+        self.assertEqual((len(summary["history"]), summary["before"]), (30, 32))
+        middle = self.store.history_page(62, 32)
+        oldest = self.store.history_page(62, middle["before"])
+        self.assertEqual(oldest["history"] + middle["history"] + summary["history"],
+                         self.store.read()["history"])
+        self.assertEqual(oldest["before"], 0)
+        by_question = self.store.history_page(62, 32, key_for("Merge Sort"))
+        self.assertEqual([h["id"] for h in by_question["history"]], [first["id"]])
+        self.undo(first)
+        with self.assertRaises(Conflict):
+            self.store.history_page(62, 32)
+        self.assertTrue(self.store.history_page(63, 1)["history"][0]["disabled"])
+
+    def test_projection_matches_cold_replay(self):
+        first = attempt(minutes=4, day="2026-01-02")
+        edits = [first, attempt(stage=1, day="2026-01-01"),
+                 attempt(stage=4, day="2026-01-03"),
+                 event("minutes", dict(activity="study", mode="set"), minutes=9),
+                 event("outside", dict(value=True)), event("bass", dict(index=0, level=3)),
+                 event("check", dict(module=1, item=0, value=True)),
+                 event("undo", dict(target=first["id"]))]
+        # Undo the retest before undoing its prerequisite.
+        edits.insert(-1, event("undo", dict(target=edits[2]["id"])))
+        for item in edits:
+            self.add(item, base=self.store.read()["revision"])
+            snapshot = self.store.read("2026-01-03")
+            self.store.cache = None
+            self.assertEqual(snapshot, self.store.read("2026-01-03"))
+
+    def test_common_writes_skip_full_journal_query(self):
+        self.store.read()
+        queries = []
+        self.store.db.set_trace_callback(queries.append)
+        self.add(attempt())
+        self.add(event("minutes", dict(activity="bass", mode="add"), minutes=10))
+        self.store.read("2026-01-02")
+        self.assertFalse(any("ORDER BY seq" in q for q in queries))
+
     def test_concurrent_retries(self):
         e = attempt(minutes=10)
         gate = threading.Barrier(5, timeout=10)
