@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from model import CANDIDATES, CHECKS, Conflict, TZ, key_for
@@ -297,6 +298,33 @@ class Growth(unittest.TestCase):
             reopened.db.close()
             demo.db.close()
 
+    def test_lost_receipt_after_restart_and_concurrent_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.sqlite3"
+            item = attempt(minutes=12, source="phone-1")
+            first = Store(path)
+            try:
+                first.submit(item, base=0)  # Commit succeeds, but the phone misses the receipt.
+            finally:
+                first.db.close()
+
+            recovered = Store(path)
+            try:
+                recovered.submit(event("outside", {"value": True}), base=1)
+                receipt = recovered.submit(item, base=0)
+                self.assertTrue(receipt["duplicate"])
+                self.assertEqual(receipt["revision"], 2)
+                self.assertEqual(receipt["id"], item["id"])
+                with self.assertRaises(Conflict):
+                    recovered.submit(dict(item, minutes=20), base=0)
+                state = recovered.read(item["date"])
+                self.assertEqual(state["revision"], 2)
+                self.assertEqual(state["day"]["study"], 12)
+                self.assertTrue(state["day"]["out"])
+                self.assertEqual(state["dayCount"], 1)
+            finally:
+                recovered.db.close()
+
     def test_pairing(self):
         pin=self.store.pairing()
         self.assertIsNone(self.store.authorize("invalid"))
@@ -342,11 +370,20 @@ class Growth(unittest.TestCase):
         self.assertEqual(call(phone,"pair",dict(pin=pin))[0],401)
 
     def test_concurrent_retries(self):
-        e=attempt(minutes=10)
-        jobs=[threading.Thread(target=self.add,args=(e,)) for _ in range(5)]
-        for t in jobs:t.start()
-        for t in jobs:t.join()
-        self.assertEqual(self.state()["day"]["study"],10)
+        e = attempt(minutes=10)
+        gate = threading.Barrier(5, timeout=10)
+
+        def retry():
+            gate.wait()
+            return self.add(e)
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            jobs = [pool.submit(retry) for _ in range(5)]
+            receipts = [job.result() for job in jobs]
+        self.assertEqual(sum(r["duplicate"] for r in receipts), 4)
+        self.assertEqual({r["revision"] for r in receipts}, {1})
+        self.assertEqual({r["id"] for r in receipts}, {e["id"]})
+        self.assertEqual(self.state()["day"]["study"], 10)
 
 
 if __name__=="__main__":

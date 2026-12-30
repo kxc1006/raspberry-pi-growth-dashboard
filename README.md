@@ -90,6 +90,20 @@ committing. [model.py](model.py) replays events, corrections and undo records.
 [The browser](static/app.js) polls every five seconds and retries queued writes
 after reconnecting. A receipt from the server, not a Git commit, confirms a write.
 
+### What if the phone misses a receipt?
+
+A phone logs 12 minutes. SQLite commits the entry, but the connection drops
+before the reply arrives. The server restarts and another device logs an outing.
+When the phone retries, [the server](server.py) checks the event and practice IDs
+before rejecting an outdated revision. It returns the original ID and the current
+revision (2). The outing stays on the record and the total is still 12 minutes.
+Reusing the same ID for 20 minutes instead raises a conflict.
+
+[The regression tests](test_growth.py) cover that restart and five simultaneous
+submissions of the same event. The trade-off is replay cost: the server caches
+the current view but rebuilds it from the full journal after a write or date
+change. This keeps undo straightforward at the scale of a personal log.
+
 ## Raspberry Pi setup
 
 Start with a working touchscreen, Wi-Fi on `wlan0`, and a graphical session
