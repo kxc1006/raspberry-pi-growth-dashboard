@@ -103,8 +103,13 @@ async function test() {
     await page.reload();
     await ready();
     await noPointer();
+    await page.waitForFunction(()=>offline&&queue.length===1&&!locked);
     await context.setOffline(false);
-    await updated(5);
+    // Some browsers resume via the 5 s poll, not an immediate online event.
+    await page.waitForFunction(
+      ()=>data?.revision===5&&!locked&&!offline&&queue.length===0,
+      null, {timeout:15000}
+    );
     assert.equal((await state()).day.study,30);
     await tap("radar:0");
     await tap("radar:1");
